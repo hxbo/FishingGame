@@ -10,7 +10,7 @@ using UnityEngine;
 namespace Fishing.Game
 {
     /// <summary>
-    /// 自动试玩：FishingGame.exe -selftest 输出目录
+    /// 自动试玩：FishingGame.exe -selftest 输出目录 [-part float|lure|night] [-fish 鱼种编号 体长厘米]
     /// 用脚本输入走完台钓和路亚流程，保存截图、帧率和报错后退出，使用独立存档。
     /// </summary>
     [DefaultExecutionOrder(-1000)]
@@ -41,6 +41,9 @@ namespace Fishing.Game
             int partIndex = Array.IndexOf(args, "-part");
             if (partIndex >= 0) part = partIndex + 1 < args.Length ? args[partIndex + 1] : "";
 
+            int fishIndex = Array.IndexOf(args, "-fish");
+            if (fishIndex >= 0 && fishIndex + 2 < args.Length) FishingController.TestFish = MakeFish(args[fishIndex + 1], args[fishIndex + 2]);
+
             folder = Path.GetFullPath(args[index + 1]);
             Directory.CreateDirectory(folder);
             FishingController.SaveFolder = folder;
@@ -48,6 +51,15 @@ namespace Fishing.Game
             GameInput.Scripted = true;
             Application.runInBackground = true;
             DontDestroyOnLoad(new GameObject("Auto Play", typeof(AutoPlay)));
+        }
+
+        /// <summary>指定体长的鱼，体重按该鱼种的范围折算，用来检查最大和最小的鱼。</summary>
+        static FishInstance MakeFish(string id, string length)
+        {
+            FishSpecies species = FishDatabase.Find(id);
+            if (species == null || !float.TryParse(length, out float cm)) throw new ArgumentException("-fish 参数无效：" + id + " " + length);
+            float size = Mathf.InverseLerp(species.MinCm, species.MaxCm, cm);
+            return new FishInstance { Species = species, Rarity = species.MinRarity, LengthCm = cm, WeightKg = Mathf.Lerp(species.MinKg, species.MaxKg, size * size) };
         }
 
         void OnEnable() => Application.logMessageReceived += OnLog;
@@ -161,12 +173,15 @@ namespace Fishing.Game
 
                 yield return Wait(label);
                 if (fishing.State != FishingState.Fighting) continue;
+                float turns = fishing.hands.CrankTurns;
+                int stored = fishing.Profile.Basket.Count, coins = fishing.Profile.Coins;
                 yield return Fight(label);
+                turns = fishing.hands.CrankTurns - turns;
                 if (fishing.State != FishingState.Showing) continue;
 
-                yield return new WaitForSeconds(0.8f);
-                yield return Shot(label + "_5_catch");
+                yield return Lift(label);
                 FishInstance fish = fishing.Caught;
+                CheckCatch(label, fish, turns, stored, coins);
                 log.AppendLine($"{label} 第 {attempt} 次上鱼：{fish.Species.Name} {fish.Rarity} {fish.WeightKg:F2} 公斤 {fish.LengthCm:F0} 厘米");
                 hold = true;
                 yield return null;
@@ -177,6 +192,45 @@ namespace Fishing.Game
                 yield break;
             }
             Check(false, label + " 三次都没有上鱼，最后提示：" + fishing.Message);
+        }
+
+        /// <summary>起鱼过程：逐帧记录鱼的移动速度，瞬移会表现为极大的速度。</summary>
+        IEnumerator Lift(string label)
+        {
+            Transform body = fishing.fishVisual.transform;
+            Vector3 last = body.position;
+            float start = Time.time, fastest = 0f;
+            int shots = 0;
+            while (Time.time - start < 3f)
+            {
+                yield return null;
+                if (Time.deltaTime > 0f) fastest = Mathf.Max(fastest, Vector3.Distance(body.position, last) / Time.deltaTime);
+                last = body.position;
+                if (shots < 4 && Time.time - start > 0.15f + shots * 0.28f)
+                {
+                    shots++;
+                    ignoreFramesUntil = Time.realtimeSinceStartup + 0.6f;
+                    ScreenCapture.CaptureScreenshot(Path.Combine(folder, $"{label}_5_lift{shots}.png"));
+                }
+            }
+            Check(fastest < 15f, $"{label} 起鱼过程连续，最快 {fastest:F1} 米/秒");
+            yield return Shot(label + "_6_catch");
+        }
+
+        void CheckCatch(string label, FishInstance fish, float turns, int stored, int coins)
+        {
+            float tilt = Vector3.Angle(fishing.fishVisual.transform.forward, Vector3.up);
+            Check(tilt < 12f, $"{label} 鱼头朝上竖直悬挂，倾斜 {tilt:F1} 度");
+
+            Vector3 offset = fishing.fishVisual.MouthPosition - fishing.rod.TipPosition;
+            float aside = new Vector2(offset.x, offset.z).magnitude;
+            Check(offset.y < 0f && aside < 0.2f, $"{label} 鱼挂在竿梢正下方，水平偏差 {aside * 100f:F0} 厘米，线长 {-offset.y:F2} 米");
+
+            Check(turns > 1f, $"{label} 收线时摇把转动 {turns:F1} 圈");
+
+            List<CaughtFish> basket = fishing.Profile.Basket;
+            Check(basket.Count == stored + 1 && basket[stored].SpeciesId == fish.Species.Id && fishing.Profile.Coins == coins,
+                $"{label} 鱼进了鱼篓且没有自动卖出，现有 {basket.Count} 条");
         }
 
         IEnumerator Wait(string label)

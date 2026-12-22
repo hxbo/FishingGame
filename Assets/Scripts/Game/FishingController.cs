@@ -17,6 +17,10 @@ namespace Fishing.Game
         const float ChargeSeconds = 1.3f;
         const float JumpSeconds = 0.9f;
         const float RetrieveDistance = 3.5f;
+        /// <summary>把鱼从水里提到面前的时间。</summary>
+        const float LiftSeconds = 1.25f;
+        /// <summary>拟饵从线结到钩尖的长度，路亚时鱼挂在钩上。</summary>
+        const float LureLength = 0.1f;
 
         [Header("场景引用")]
         public Transform view;
@@ -45,6 +49,8 @@ namespace Fishing.Game
         public float Shake { get; private set; }
         public string Message { get; private set; } = "";
         public float MessageAge => Time.time - messageTime;
+        /// <summary>鱼提到面前后过了多久，起鱼途中为负。</summary>
+        public float ShowAge => stateTime - LiftSeconds;
 
         /// <summary>线在水里时玩家不能走动。</summary>
         public bool LineOut => State != FishingState.Idle && State != FishingState.Charging;
@@ -66,8 +72,16 @@ namespace Fishing.Game
         Vector3 pose;
         Light showLight;
 
+        // 起鱼：出水时的位置和朝向，以及按体长算好的举竿姿势、距离和留线长度。
+        Vector3 liftFrom, showPose;
+        Quaternion liftRotation;
+        float showDistance, hangLength;
+        bool clearOfWater;
+
         /// <summary>自动试玩用的存档目录，平时为空。</summary>
         public static string SaveFolder;
+        /// <summary>自动试玩指定要钓上的鱼，平时为空。</summary>
+        public static FishInstance TestFish;
 
         static string SavePath => Path.Combine(SaveFolder ?? Application.persistentDataPath, "profile.json");
 
@@ -128,6 +142,8 @@ namespace Fishing.Game
             }
 
             sound.reelSpeed = reelInput;
+            hands.reeling = reelInput;
+            hands.onCrank = LineOut && State != FishingState.Flying;
             UpdatePose(dt);
         }
 
@@ -186,7 +202,7 @@ namespace Fishing.Game
             Splash(p, 0.3f);
 
             bait = Profile.Bait;
-            hooked = FishDatabase.Roll(rng, Profile.Rod, bait, Profile.Level, night);
+            hooked = TestFish ?? FishDatabase.Roll(rng, Profile.Rod, bait, Profile.Level, night);
             if (hooked == null)
             {
                 Fail("当前等级和鱼竿钓不到这里的鱼");
@@ -327,7 +343,12 @@ namespace Fishing.Game
             bool running = Fight.Phase == FightPhase.Run;
             float swimSpeed = running ? 2.6f : 0.7f;
             float turn = Fight.FishSide * swimSpeed / Mathf.Max(Fight.Distance, 3f) * Mathf.Rad2Deg;
-            bearing = Mathf.Clamp(bearing + turn * dt, startBearing - 35f, startBearing + 35f);
+            // 快到岸边时，疲惫的鱼被牵到正前方，出水时不会躲在竿身后面或画面外。
+            Vector3 ahead = Flat(view.forward);
+            float front = Mathf.Atan2(ahead.x, ahead.z) * Mathf.Rad2Deg - 5f;
+            float near = Mathf.InverseLerp(10f, 5f, Fight.Distance) * (1f - Fight.Stamina);
+            bearing = Mathf.MoveTowardsAngle(bearing + turn * dt, front, 30f * near * dt);
+            bearing = Mathf.Clamp(bearing, startBearing - 35f, startBearing + 35f);
 
             Vector3 outward = Quaternion.Euler(0f, bearing, 0f) * Vector3.forward;
             Vector3 p = view.position + outward * Fight.Distance;
@@ -380,23 +401,75 @@ namespace Fishing.Game
             Save();
             sound.PlayCatch((int)Caught.Rarity);
             Say("");
+            PlanLift();
             Enter(FishingState.Showing);
-            // 鱼从水里瞬间移到眼前，先摆好位置再重置鱼线，否则旧的线形会挤成折角。
-            UpdateShowing();
-            line.ResetLine();
         }
+
+        /// <summary>按体长算好举竿姿势和留线长度，让整条鱼竖直挂在竿梢下，停在画面中间。</summary>
+        void PlanLift()
+        {
+            float length = Caught.LengthCm / 100f;
+            liftFrom = tackle.position;
+            liftRotation = fishVisual.transform.rotation;
+            clearOfWater = false;
+            showDistance = Mathf.Clamp(length * 1.35f, 0.62f, 2.1f);
+
+            // 镜头坐标：竿梢移到画面中线附近，竿身从鱼的右侧经过。
+            Vector3 grip = rodPivot.localPosition;
+            var reach = new Vector2(-0.04f * showDistance - grip.x, showDistance - grip.z);
+            float raise = Mathf.Acos(Mathf.Clamp(reach.magnitude / rod.length, 0.1f, 0.95f));
+            showPose = new Vector3(-raise * Mathf.Rad2Deg, Mathf.Atan2(reach.x, reach.y) * Mathf.Rad2Deg, 0f);
+
+            float tipHeight = grip.y + Mathf.Sin(raise) * rod.length;
+            hangLength = Mathf.Max(0.25f, tipHeight - length * 0.5f - HookDrop);
+        }
+
+        /// <summary>鱼嘴比鱼线末端低多少。</summary>
+        float HookDrop => lureVisual.activeSelf ? LureLength : 0f;
 
         void UpdateShowing()
         {
-            // 大鱼放远一些，保证整条鱼都在画面里。
             float length = Caught.LengthCm / 100f;
+            float lift = Mathf.Clamp01(stateTime / LiftSeconds);
+            // 先向上提离水面，再荡到身前，避免从码头里穿过。
+            float rise = Mathf.SmoothStep(0f, 1f, lift / 0.75f);
+            float approach = Mathf.SmoothStep(0f, 1f, (lift - 0.2f) / 0.8f);
+
+            // 离水后像钟摆一样绕竿梢晃几下，逐渐停住。
+            float swingTime = Mathf.Max(0f, stateTime - LiftSeconds * 0.6f);
+            float swing = Mathf.Min(10f, 8f * showDistance / hangLength) * Mathf.Exp(-1.1f * swingTime);
+            Vector3 ahead = Flat(view.forward), side = Vector3.Cross(Vector3.up, ahead);
+            Quaternion sway = Quaternion.AngleAxis(swing * Mathf.Sin(swingTime * 3.4f), side)
+                * Quaternion.AngleAxis(swing * 0.5f * Mathf.Sin(swingTime * 2.7f), ahead);
+            Vector3 down = sway * Vector3.down;
+
+            Vector3 hang = rod.TipPosition + down * hangLength;
+            tackle.position = new Vector3(
+                Mathf.Lerp(liftFrom.x, hang.x, approach),
+                Mathf.Lerp(liftFrom.y, hang.y, rise),
+                Mathf.Lerp(liftFrom.z, hang.z, approach));
+            tackle.rotation = sway;
+
+            // 头朝上，体侧对着玩家，挂在线上慢慢转。
+            Quaternion turn = Quaternion.AngleAxis(Mathf.Sin(stateTime * 0.8f) * 18f, Vector3.up);
+            Quaternion upright = sway * Quaternion.LookRotation(Vector3.up, turn * -side);
             Transform body = fishVisual.transform;
-            body.position = view.position + view.forward * (0.55f + length * 1.1f) - view.up * (0.05f + length * 0.08f);
-            body.rotation = view.rotation * Quaternion.Euler(0f, 90f + Mathf.Sin(stateTime * 0.8f) * 18f, 0f);
-            fishVisual.effort = 0.35f;
-            // 偶尔挣扎几下。
-            float struggle = Mathf.Max(0f, Mathf.Sin(stateTime * 1.7f) - 0.6f) * 2.5f;
+            body.rotation = Quaternion.Slerp(liftRotation, upright, Mathf.SmoothStep(0f, 1f, lift / 0.6f));
+
+            // 刚出水时挣扎得厉害，之后偶尔甩几下。
+            float struggle = Mathf.Max(1f - stateTime / 2.2f, Mathf.Max(0f, Mathf.Sin(stateTime * 1.7f) - 0.6f) * 2.5f);
+            fishVisual.effort = Mathf.Lerp(0.15f, 0.6f, struggle);
             fishVisual.curl = Mathf.Sin(stateTime * 24f) * struggle * 0.6f;
+            // 鱼嘴始终对准钩子。
+            body.position += tackle.position + down * (HookDrop * rise) - fishVisual.MouthPosition;
+
+            Vector3 tail = body.position - body.forward * (length * 0.5f);
+            if (!clearOfWater && tail.y > WaterSurface.Instance.HeightAt(tail))
+            {
+                clearOfWater = true;
+                Splash(Surface(tail), 0.5f);
+            }
+            reelInput = lift < 0.8f ? 1f : 0f;
 
             // 补光从左上方照向鱼，距离随体长变化，鱼身亮度保持一致。
             float reach = 0.4f + length * 0.75f;
@@ -405,12 +478,12 @@ namespace Fishing.Game
             showLight.range = reach * 4f;
             showLight.intensity = (night ? 0.7f : 1.3f) * reach * reach;
 
-            tackle.position = fishVisual.MouthPosition;
-            line.slack = 0.3f;
+            // 鱼的重量把线拉直，大鱼把竿压得更弯。
+            line.slack = 0.02f;
             line.tension = 0f;
-            rod.SetLoad(tackle.position, 0.15f);
+            rod.SetLoad(tackle.position, Mathf.Min(0.6f, 0.1f + Caught.WeightKg / 60f + 0.25f * (1f - lift)));
 
-            if (stateTime > 0.6f && (GameInput.PrimaryDown || GameInput.StrikeDown)) Enter(FishingState.Idle);
+            if (lift >= 1f && (GameInput.PrimaryDown || GameInput.StrikeDown)) Enter(FishingState.Idle);
         }
 
         // ---- 辅助 ----
@@ -468,6 +541,7 @@ namespace Fishing.Game
                 case FishingState.Fighting:
                     target = new Vector3(GameInput.SecondaryHeld ? -28f : -52f, GameInput.Move.x * 38f, -GameInput.Move.x * 12f);
                     break;
+                case FishingState.Showing: target = showPose; break;
                 default: target = new Vector3(-42f, 0f, 0f); break;
             }
             float speed = State == FishingState.Flying ? 16f : 6f;

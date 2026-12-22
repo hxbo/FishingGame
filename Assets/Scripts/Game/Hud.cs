@@ -195,6 +195,8 @@ namespace Fishing.Game
             }
 
             var bar = new Rect(width * 0.5f - 260, 880, 520, 18);
+            // 渔轮会转到这块界面后面，加底板保证文字清楚。
+            Box(new Rect(bar.x - 24, 834, bar.width + 48, 126), Panel, 12);
             Label(new Rect(bar.x, 842, 260, 34), "鱼线张力", 20, Muted);
             Label(new Rect(bar.x + 260, 842, 260, 34), $"{fight.Distance:F1} 米", 24, Color.white, TextAnchor.MiddleRight);
             // 条的满格略高于断线阈值，刻度线标出危险区。
@@ -231,7 +233,10 @@ namespace Fishing.Game
             FishInstance fish = fishing.Caught;
             CatchReport report = fishing.Report;
             Color color = RarityColors[(int)fish.Rarity];
-            var card = new Rect(width - 480, 290, 420, 430);
+            // 起鱼时先看鱼，挂稳后卡片再从右侧滑入。
+            if (fishing.ShowAge < 0f) return;
+            float hidden = 1f - Mathf.SmoothStep(0f, 1f, fishing.ShowAge / 0.25f);
+            var card = new Rect(width - 480 + 500 * hidden, 290, 420, 430);
             Box(card, Panel, 14);
             Box(new Rect(card.x, card.y, 6, card.height), color, 0);
 
@@ -248,7 +253,7 @@ namespace Fishing.Game
             string progress = report.LevelsGained > 0 ? "升级！当前 " + fishing.Profile.Level + " 级"
                 : report.CertificationBlocked ? "完成考核后才能继续升级" : "";
             Label(new Rect(x, 616, w, 34), progress, 22, Accent);
-            Label(new Rect(x, 668, w, 30), "左键 放进鱼篓", 18, Muted);
+            Label(new Rect(x, 668, w, 30), "已放进鱼篓    左键 继续", 18, Muted);
         }
 
         void Row(float x, float y, float w, string name, string value)

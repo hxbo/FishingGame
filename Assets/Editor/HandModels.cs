@@ -104,7 +104,8 @@ namespace Fishing.EditorTools
             });
 
             Vector3 back = new Vector3(0.2f, 0.32f, -0.93f).normalized;
-            hand.Palm.Add(Segment(RightWrist, RightWrist + back * 0.03f, 0.022f, 0.024f));
+            // 腕部只伸进袖口一小截，手腕弯折时不会从袖子侧面顶出来。
+            hand.Palm.Add(Segment(RightWrist, RightWrist + back * 0.012f, 0.022f, 0.021f));
             hand.Guard.Add(Segment(RightWrist + back * 0.004f, RightWrist + back * 0.014f, 0.0265f, 0.0265f));
             for (int i = 0; i < 3; i++)
                 hand.Guard.Add(Segment(Around(28f, 0.044f, along[i] - 0.014f), Around(28f, 0.044f, along[i + 1] - 0.014f), 0.0075f, 0.0075f));
@@ -139,7 +140,7 @@ namespace Fishing.EditorTools
                 hand.Palm.Add(Segment(knuckles[i], LeftWrist + new Vector3(0f, 0.012f - i * 0.0075f, 0.01f), 0.0115f, 0.0145f));
             hand.Palm.Add(Segment(new Vector3(-0.036f, 0.008f, -0.062f), new Vector3(-0.034f, -0.024f, -0.066f), 0.0135f, 0.013f));
 
-            hand.Palm.Add(Segment(LeftWrist, LeftWrist + Vector3.back * 0.03f, 0.022f, 0.024f));
+            hand.Palm.Add(Segment(LeftWrist, LeftWrist + Vector3.back * 0.012f, 0.022f, 0.021f));
             hand.Guard.Add(Segment(LeftWrist + Vector3.back * 0.004f, LeftWrist + Vector3.back * 0.014f, 0.0265f, 0.0265f));
             var outside = new Vector3(-0.0085f, 0.001f, -0.005f);
             for (int i = 0; i < 3; i++)

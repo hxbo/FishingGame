@@ -28,7 +28,8 @@ namespace Fishing.Core
         const float RedAt = 0.82f;
         const float SnapDelay = 0.6f;
         const float SlackDelay = 2.8f;
-        const float LandDistance = 2.5f;
+        /// <summary>鱼离玩家多近时起鱼。再近就低于画面下边缘，看不到出水。</summary>
+        const float LandDistance = 4.5f;
         const float LandStamina = 0.3f;
 
         readonly Random rng;

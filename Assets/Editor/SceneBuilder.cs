@@ -22,6 +22,7 @@ namespace Fishing.EditorTools
     {
         const string SettingsFolder = "Assets/Settings";
         const string MaterialFolder = "Assets/Materials";
+        const string ModelFolder = "Assets/Models";
         const string SceneFolder = "Assets/Scenes";
         const string ScenePath = SceneFolder + "/Lake.unity";
         const string PlayerPath = "Build/FishingGame.exe";
@@ -29,7 +30,7 @@ namespace Fishing.EditorTools
         [MenuItem("Fishing/生成湖边场景")]
         public static void BuildScene()
         {
-            foreach (string folder in new[] { SettingsFolder, MaterialFolder, SceneFolder })
+            foreach (string folder in new[] { SettingsFolder, MaterialFolder, ModelFolder, SceneFolder })
                 Directory.CreateDirectory(folder);
             AssetDatabase.Refresh();
 
@@ -194,6 +195,8 @@ namespace Fishing.EditorTools
             pivot.SetParent(eye.transform, false);
             pivot.localPosition = new Vector3(0.24f, -0.3f, 0.38f);
             RodRig rod = BuildRod(pivot);
+            HandRig hands = BuildHands(eye.transform, pivot);
+            BuildReel(pivot, hands);
 
             // 钓组、鱼线和鱼
             Transform tackle = new GameObject("Tackle").transform;
@@ -223,6 +226,7 @@ namespace Fishing.EditorTools
             fishing.floatVisual = floatVisual;
             fishing.lureVisual = lureVisual;
             fishing.fishVisual = fish;
+            fishing.hands = hands;
             fishing.sound = sound;
 
             var rig = player.AddComponent<PlayerRig>();
@@ -317,20 +321,101 @@ namespace Fishing.EditorTools
             go.GetComponent<MeshRenderer>().sharedMaterial = ColorMaterial("Rod", new Color(0.05f, 0.06f, 0.07f), 0.35f, 0.75f);
 
             Material cork = ColorMaterial("Cork", new Color(0.62f, 0.46f, 0.3f), 0f, 0.15f);
-            Material metal = ColorMaterial("Metal", new Color(0.55f, 0.57f, 0.6f), 0.9f, 0.7f);
-            Material dark = ColorMaterial("Dark Plastic", new Color(0.04f, 0.04f, 0.045f), 0.1f, 0.45f);
+            Material dark = DarkPlastic();
             Quaternion along = Quaternion.Euler(90f, 0f, 0f);
-            Quaternion across = Quaternion.Euler(0f, 0f, 90f);
 
             // Unity 圆柱默认高 2 米，y 缩放是半长。
             AddPart(pivot, PrimitiveType.Cylinder, "Grip", new Vector3(0f, 0f, 0.02f), along, new Vector3(0.032f, 0.17f, 0.032f), cork);
             AddPart(pivot, PrimitiveType.Cylinder, "Butt", new Vector3(0f, 0f, -0.16f), along, new Vector3(0.036f, 0.015f, 0.036f), dark);
+            return rod;
+        }
+
+        static Material Metal() => ColorMaterial("Metal", new Color(0.55f, 0.57f, 0.6f), 0.9f, 0.7f);
+        static Material DarkPlastic() => ColorMaterial("Dark Plastic", new Color(0.04f, 0.04f, 0.045f), 0.1f, 0.45f);
+
+        /// <summary>
+        /// 纺车轮：轮脚从右手中指和无名指之间穿过，转子、线杯和摇把各自独立，由 HandRig 驱动。
+        /// </summary>
+        static void BuildReel(Transform pivot, HandRig hands)
+        {
+            Material metal = Metal(), dark = DarkPlastic();
+            Material wound = ColorMaterial("Wound Line", new Color(0.72f, 0.77f, 0.74f), 0f, 0.45f);
+            Quaternion along = Quaternion.Euler(90f, 0f, 0f);
+            Quaternion across = Quaternion.Euler(0f, 0f, 90f);
+
             AddPart(pivot, PrimitiveType.Cylinder, "Reel Foot", new Vector3(0f, -0.04f, 0.1f), Quaternion.identity, new Vector3(0.012f, 0.035f, 0.012f), dark);
             AddPart(pivot, PrimitiveType.Cylinder, "Reel Body", new Vector3(0f, -0.085f, 0.1f), across, new Vector3(0.055f, 0.02f, 0.055f), dark);
-            AddPart(pivot, PrimitiveType.Cylinder, "Spool", new Vector3(0f, -0.085f, 0.15f), along, new Vector3(0.05f, 0.022f, 0.05f), metal);
-            AddPart(pivot, PrimitiveType.Cylinder, "Crank", new Vector3(-0.05f, -0.085f, 0.1f), across, new Vector3(0.008f, 0.035f, 0.008f), metal);
-            AddPart(pivot, PrimitiveType.Sphere, "Knob", new Vector3(-0.09f, -0.085f, 0.1f), Quaternion.identity, Vector3.one * 0.024f, dark);
-            return rod;
+            AddPart(pivot, PrimitiveType.Cylinder, "Reel Neck", new Vector3(0f, -0.085f, 0.126f), along, new Vector3(0.026f, 0.008f, 0.026f), metal);
+
+            hands.rotor = Group(pivot, "Rotor", new Vector3(0f, -0.085f, 0.138f));
+            AddPart(hands.rotor, PrimitiveType.Cylinder, "Cup", Vector3.zero, along, new Vector3(0.054f, 0.007f, 0.054f), dark);
+            foreach (float side in new[] { -1f, 1f })
+                AddPart(hands.rotor, PrimitiveType.Cube, "Arm", new Vector3(side * 0.029f, 0f, 0.021f), Quaternion.identity, new Vector3(0.005f, 0.014f, 0.042f), dark);
+            AddPart(hands.rotor, PrimitiveType.Cylinder, "Bail", new Vector3(0f, 0f, 0.043f), across, new Vector3(0.0032f, 0.031f, 0.0032f), metal);
+            AddPart(hands.rotor, PrimitiveType.Sphere, "Line Roller", new Vector3(0.029f, 0f, 0.043f), Quaternion.identity, Vector3.one * 0.009f, metal);
+
+            hands.spool = Group(pivot, "Spool", new Vector3(0f, -0.085f, 0.158f));
+            AddPart(hands.spool, PrimitiveType.Cylinder, "Line", Vector3.zero, along, new Vector3(0.04f, 0.011f, 0.04f), wound);
+            AddPart(hands.spool, PrimitiveType.Cylinder, "Skirt", new Vector3(0f, 0f, -0.01f), along, new Vector3(0.047f, 0.0025f, 0.047f), metal);
+            AddPart(hands.spool, PrimitiveType.Cylinder, "Lip", new Vector3(0f, 0f, 0.011f), along, new Vector3(0.047f, 0.0015f, 0.047f), metal);
+            AddPart(hands.spool, PrimitiveType.Cylinder, "Drag Knob", new Vector3(0f, 0f, 0.0145f), along, new Vector3(0.022f, 0.003f, 0.022f), dark);
+
+            // 摇把绕本地 X 转动，曲柄让握球画圆，左手跟着握球走。
+            hands.crank = Group(pivot, "Crank", new Vector3(-0.02f, -0.085f, 0.1f));
+            AddPart(hands.crank, PrimitiveType.Cylinder, "Shaft", new Vector3(-0.0125f, 0f, 0f), across, new Vector3(0.009f, 0.0125f, 0.009f), metal);
+            AddPart(hands.crank, PrimitiveType.Capsule, "Arm", new Vector3(-0.025f, -0.02f, 0f), Quaternion.identity, new Vector3(0.0085f, 0.024f, 0.0085f), metal);
+            AddPart(hands.crank, PrimitiveType.Cylinder, "Stem", new Vector3(-0.036f, -0.04f, 0f), across, new Vector3(0.005f, 0.011f, 0.005f), metal);
+            hands.knob = Group(hands.crank, "Knob", new Vector3(-0.047f, -0.04f, 0f));
+            AddPart(hands.knob, PrimitiveType.Sphere, "Ball", Vector3.zero, Quaternion.identity, Vector3.one * 0.024f, dark);
+        }
+
+        /// <summary>戴手套的双手和衣袖。右手固定在握把上，其余每帧由 HandRig 摆放。</summary>
+        static HandRig BuildHands(Transform view, Transform pivot)
+        {
+            var hands = new GameObject("Hands").AddComponent<HandRig>();
+            hands.transform.SetParent(view, false);
+            hands.view = view;
+
+            Material glove = ColorMaterial("Glove", Color.white, 0f, 0.28f);
+            glove.SetTexture("_BaseMap", SaveAsset(HandModels.Palette(new Color(0.36f, 0.37f, 0.32f), new Color(0.13f, 0.14f, 0.15f)), "GlovePalette"));
+            Material cloth = ColorMaterial("Sleeve", new Color(0.13f, 0.2f, 0.25f), 0f, 0.15f);
+
+            Mesh sleeve = SaveAsset(HandModels.Sleeve(), "Sleeve");
+            hands.rightHand = MeshPart(pivot, "Right Hand", SaveAsset(HandModels.Right(), "RightHand"), glove);
+            hands.leftHand = MeshPart(hands.transform, "Left Hand", SaveAsset(HandModels.Left(), "LeftHand"), glove);
+            hands.rightSleeve = MeshPart(hands.transform, "Right Sleeve", sleeve, cloth);
+            hands.leftSleeve = MeshPart(hands.transform, "Left Sleeve", sleeve, cloth);
+            hands.rightWrist = HandModels.RightWrist;
+            hands.leftWrist = HandModels.LeftWrist;
+            return hands;
+        }
+
+        static T SaveAsset<T>(T asset, string label) where T : UnityEngine.Object
+        {
+            string path = ModelFolder + "/" + label + ".asset";
+            AssetDatabase.DeleteAsset(path);
+            AssetDatabase.CreateAsset(asset, path);
+            return asset;
+        }
+
+        static Transform Group(Transform parent, string label, Vector3 position)
+        {
+            Transform group = new GameObject(label).transform;
+            group.SetParent(parent, false);
+            group.localPosition = position;
+            return group;
+        }
+
+        static Transform MeshPart(Transform parent, string label, Mesh mesh, Material material)
+        {
+            var go = new GameObject(label, typeof(MeshFilter), typeof(MeshRenderer));
+            go.transform.SetParent(parent, false);
+            go.GetComponent<MeshFilter>().sharedMesh = mesh;
+            var renderer = go.GetComponent<MeshRenderer>();
+            renderer.sharedMaterial = material;
+            // 玩家没有身体，单独一双手的影子落在码头上会很怪。
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            return go.transform;
         }
 
         /// <summary>原点在水线。露出部分低于 0.24 米，咬钩时才能完全沉没。</summary>
