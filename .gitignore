@@ -1,0 +1,18 @@
+# Unity 自动生成的目录
+/Library/
+/Temp/
+/Obj/
+/obj/
+/Logs/
+/Build/
+/Builds/
+/UserSettings/
+/MemoryCaptures/
+/Recordings/
+
+# 编辑器生成的工程文件
+/.vs/
+/*.csproj
+/*.sln
+/*.slnx
+/*.user
