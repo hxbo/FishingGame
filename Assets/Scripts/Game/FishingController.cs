@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace Fishing.Game
 {
-    public enum FishingState { Idle, Charging, Flying, Waiting, Fighting, Showing }
+    public enum FishingState { Idle, Charging, Flying, Waiting, Fighting, Showing, ReelingMystery, ShowingMystery }
 
     /// <summary>钓鱼主流程：蓄力抛竿、等口、提竿、搏鱼、展示渔获。</summary>
     public sealed class FishingController : MonoBehaviour
@@ -33,9 +33,16 @@ namespace Fishing.Game
         public FishVisual fishVisual;
         public HandRig hands;
         public FishingAudio sound;
+        public RodCharmRig rodCharm;
+        public OreInspector inspector;
+        public Material oreMaterial;
+        /// <summary>捞起矿石时用的水晶材质；宝箱、漂流瓶和靴子用 oreMaterial。</summary>
+        public Material gemMaterial;
 
         /// <summary>由昼夜系统设置。</summary>
         [NonSerialized] public bool night;
+        /// <summary>当前所在钓场："lake" 或 "cave"，由 WorldController 写入。</summary>
+        [NonSerialized] public string CurrentMap = "lake";
 
         public PlayerProfile Profile { get; private set; }
         public FishingState State { get; private set; }
@@ -43,6 +50,8 @@ namespace Fishing.Game
         public FightModel Fight { get; private set; }
         public FishInstance Caught { get; private set; }
         public CatchReport Report { get; private set; }
+        public MysteryCatch CaughtMystery { get; private set; }
+        public float MysteryDistance { get; private set; }
         /// <summary>抛竿蓄力 0–1。</summary>
         public float Power { get; private set; }
         /// <summary>镜头震动强度 0–1，会自行衰减。</summary>
@@ -60,7 +69,14 @@ namespace Fishing.Game
 
         System.Random rng;
         FishInstance hooked;
+        MysteryCatch pendingMystery;
         Bait bait;
+
+        GameObject mysteryVisual;
+        MeshFilter mysteryFilter;
+        MeshRenderer mysteryRenderer;
+        Mesh mysteryMesh;
+        Material mysteryMat, mysteryGemMat;
 
         float chargeTime, messageTime, stateTime;
         Vector3 flightVelocity, tackleVelocity;
@@ -69,7 +85,9 @@ namespace Fishing.Game
         float jumpTime;
         float rippleTimer;
         float reelInput;
+        float wallAvoid;
         Vector3 pose;
+        Vector3 rodRestLocalPos;
         Light showLight;
 
         // 起鱼：出水时的位置和朝向，以及按体长算好的举竿姿势、距离和留线长度。
@@ -89,15 +107,39 @@ namespace Fishing.Game
         {
             rng = new System.Random();
             Profile = Load();
+            if (rodPivot != null) rodRestLocalPos = rodPivot.localPosition;
         }
 
         void Start()
         {
             fishVisual.gameObject.SetActive(false);
             CreateShowLight();
+            CreateMysteryVisual();
             RefreshTackle();
             tackle.position = rod.TipPosition + Vector3.down * 0.6f;
             Say("按住左键蓄力，松开抛竿");
+        }
+
+        void OnDestroy()
+        {
+            if (mysteryMesh != null) Destroy(mysteryMesh);
+            if (mysteryMat != null) Destroy(mysteryMat);
+            if (mysteryGemMat != null) Destroy(mysteryGemMat);
+        }
+
+        void CreateMysteryVisual()
+        {
+            mysteryVisual = new GameObject("Mystery Catch Visual");
+            mysteryFilter = mysteryVisual.AddComponent<MeshFilter>();
+            mysteryRenderer = mysteryVisual.AddComponent<MeshRenderer>();
+            mysteryRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            if (oreMaterial != null)
+            {
+                mysteryMat = new Material(oreMaterial);
+                mysteryRenderer.sharedMaterial = mysteryMat;
+            }
+            if (gemMaterial != null) mysteryGemMat = new Material(gemMaterial);
+            mysteryVisual.SetActive(false);
         }
 
         /// <summary>展示渔获时的补光。太阳在对岸，鱼朝向玩家的一面总是背光。</summary>
@@ -120,6 +162,13 @@ namespace Fishing.Game
             floatVisual.SetActive(isFloat);
             lureVisual.SetActive(!isFloat);
             rod.flex = Profile.Rod.Flex;
+            SyncRodCharm();
+        }
+
+        public void SyncRodCharm()
+        {
+            if (rodCharm != null && Profile != null)
+                rodCharm.SetOre(Profile.EquippedOre);
         }
 
         void Update()
@@ -139,11 +188,16 @@ namespace Fishing.Game
                 case FishingState.Waiting: UpdateWaiting(dt); break;
                 case FishingState.Fighting: UpdateFighting(dt); break;
                 case FishingState.Showing: UpdateShowing(); break;
+                case FishingState.ReelingMystery: UpdateReelingMystery(dt); break;
+                case FishingState.ShowingMystery: UpdateShowingMystery(); break;
             }
 
             sound.reelSpeed = reelInput;
             hands.reeling = reelInput;
             hands.onCrank = LineOut && State != FishingState.Flying;
+            hands.strain = State == FishingState.Fighting ? Fight.Tension : 0f;
+            hands.holdingLine = State == FishingState.Charging;
+            hands.releasing = State == FishingState.Flying;
             UpdatePose(dt);
         }
 
@@ -152,6 +206,11 @@ namespace Fishing.Game
         void UpdateIdle()
         {
             HangTackle();
+            if (GameInput.InspectDown && inspector != null && Profile.EquippedOre != null)
+            {
+                inspector.Open(Profile.EquippedOre);
+                return;
+            }
             if (GameInput.PrimaryDown) Enter(FishingState.Charging);
         }
 
@@ -202,7 +261,10 @@ namespace Fishing.Game
             Splash(p, 0.3f);
 
             bait = Profile.Bait;
-            hooked = TestFish ?? FishDatabase.Roll(rng, Profile.Rod, bait, Profile.Level, night);
+            pendingMystery = !GameInput.Scripted && TestFish == null
+                ? MysteryDatabase.TryRoll(rng, Profile.Rod.Method, CurrentMap, Profile.OreLuckBonus)
+                : null;
+            hooked = TestFish ?? FishDatabase.Roll(rng, Profile.Rod, bait, Profile.Level, night, CurrentMap);
             if (hooked == null)
             {
                 Fail("当前等级和鱼竿钓不到这里的鱼");
@@ -226,7 +288,8 @@ namespace Fishing.Game
                 rod.Kick(new Vector2(0f, 7f));
                 if (result == StrikeResult.Hooked)
                 {
-                    StartFight();
+                    if (pendingMystery != null) StartMysteryReel();
+                    else StartFight();
                     return;
                 }
                 if (result == StrikeResult.TooEarly)
@@ -486,13 +549,175 @@ namespace Fishing.Game
             if (lift >= 1f && (GameInput.PrimaryDown || GameInput.StrikeDown)) Enter(FishingState.Idle);
         }
 
+        // ---- 水底奇遇（无拉力平滑打捞与展示） ----
+
+        void StartMysteryReel()
+        {
+            CaughtMystery = pendingMystery;
+            pendingMystery = null;
+            MysteryDistance = HorizontalDistance(tackle.position);
+            Vector3 offset = tackle.position - view.position;
+            bearing = Mathf.Atan2(offset.x, offset.z) * Mathf.Rad2Deg;
+
+            floatVisual.SetActive(false);
+            lureVisual.SetActive(false);
+            Splash(tackle.position, 0.35f);
+            Say("钩住了沉甸甸的东西，但完全没有挣扎……按住左键匀速拉上来！");
+            Enter(FishingState.ReelingMystery);
+        }
+
+        void UpdateReelingMystery(float dt)
+        {
+            if (GameInput.RetrieveDown)
+            {
+                Enter(FishingState.Idle);
+                return;
+            }
+
+            bool pulling = GameInput.PrimaryHeld;
+            if (pulling)
+            {
+                reelInput = 0.85f;
+                float speed = Mathf.Max(Profile.Reel.Speed * 1.45f, 4.4f);
+                MysteryDistance = Mathf.Max(0f, MysteryDistance - speed * dt);
+            }
+
+            Vector3 outward = Quaternion.Euler(0f, bearing, 0f) * Vector3.forward;
+            Vector3 p = view.position + outward * Mathf.Max(MysteryDistance, 1.5f);
+            p.y = WaterSurface.Instance.HeightAt(p) - 0.14f;
+            tackle.position = p;
+
+            rippleTimer -= dt;
+            if (pulling && rippleTimer <= 0f)
+            {
+                rippleTimer = 0.35f;
+                WaterSurface.Instance.AddRipple(p, 0.25f);
+            }
+
+            // 完全无张力、无断线风险，竿身只随静重微微下弯。
+            line.tension = 0f;
+            line.slack = pulling ? 0.12f : 0.45f;
+            rod.SetLoad(p, pulling ? 0.15f : 0.06f);
+
+            if (MysteryDistance <= RetrieveDistance) LandMystery();
+        }
+
+        void LandMystery()
+        {
+            MysteryCatch m = CaughtMystery;
+            Splash(Surface(tackle.position), 0.55f);
+            Profile.MysteryCount++;
+            if (m.Coins > 0) Profile.Coins += m.Coins;
+            if (!string.IsNullOrEmpty(m.BonusBaitId) && m.BonusBaitCount > 0)
+                Profile.GrantBonusBait(m.BonusBaitId, m.BonusBaitCount);
+            if (m.Ore != null) Profile.AddOre(m.Ore);
+            // 钓到宝箱不扣除鱼饵
+            if (m.Kind != MysteryKind.Chest) Profile.ConsumeBait();
+            Save();
+
+            sound.PlayMystery((int)m.Rarity, m.Kind == MysteryKind.Boot);
+            BuildMysteryMesh(m);
+
+            liftFrom = tackle.position;
+            showDistance = 0.68f;
+            Vector3 grip = rodPivot.localPosition;
+            var reach = new Vector2(-0.04f * showDistance - grip.x, showDistance - grip.z);
+            float raise = Mathf.Acos(Mathf.Clamp(reach.magnitude / rod.length, 0.1f, 0.95f));
+            showPose = new Vector3(-raise * Mathf.Rad2Deg, Mathf.Atan2(reach.x, reach.y) * Mathf.Rad2Deg, 0f);
+            float tipHeight = grip.y + Mathf.Sin(raise) * rod.length;
+            hangLength = Mathf.Max(0.28f, tipHeight - 0.06f);
+
+            Say("");
+            Enter(FishingState.ShowingMystery);
+        }
+
+        void BuildMysteryMesh(MysteryCatch m)
+        {
+            if (mysteryMesh != null) Destroy(mysteryMesh);
+            switch (m.Kind)
+            {
+                case MysteryKind.Ore:
+                    mysteryMesh = OreVisual.BuildOreMesh(m.Ore, 1.05f, false);
+                    if (mysteryGemMat != null) mysteryGemMat.SetFloat("_EmissionStrength", OreVisual.Glow(m.Ore));
+                    break;
+                case MysteryKind.Chest:
+                    mysteryMesh = OreVisual.BuildChestMesh(1.05f);
+                    if (mysteryMat != null) mysteryMat.SetFloat("_EmissionStrength", 0.22f);
+                    break;
+                case MysteryKind.Bottle:
+                    mysteryMesh = OreVisual.BuildBottleMesh(1.15f);
+                    if (mysteryMat != null) mysteryMat.SetFloat("_EmissionStrength", 0.95f);
+                    break;
+                default:
+                    mysteryMesh = OreVisual.BuildBootMesh(1.05f);
+                    if (mysteryMat != null) mysteryMat.SetFloat("_EmissionStrength", 0.05f);
+                    break;
+            }
+            mysteryFilter.sharedMesh = mysteryMesh;
+            mysteryRenderer.sharedMaterial = m.Kind == MysteryKind.Ore && mysteryGemMat != null ? mysteryGemMat : mysteryMat;
+            mysteryVisual.SetActive(true);
+        }
+
+        void UpdateShowingMystery()
+        {
+            float lift = Mathf.Clamp01(stateTime / 1.05f);
+            float rise = Mathf.SmoothStep(0f, 1f, lift / 0.75f);
+            float approach = Mathf.SmoothStep(0f, 1f, (lift - 0.18f) / 0.82f);
+
+            Vector3 hang = rod.TipPosition + Vector3.down * hangLength;
+            tackle.position = new Vector3(
+                Mathf.Lerp(liftFrom.x, hang.x, approach),
+                Mathf.Lerp(liftFrom.y, hang.y, rise),
+                Mathf.Lerp(liftFrom.z, hang.z, approach));
+
+            if (mysteryVisual != null)
+            {
+                mysteryVisual.transform.position = tackle.position + Vector3.down * 0.06f;
+                mysteryVisual.transform.rotation = Quaternion.Euler(10f, stateTime * 48f, 0f);
+            }
+
+            Vector3 toLight = (-view.forward - 0.45f * view.right + 0.6f * view.up).normalized;
+            showLight.transform.position = tackle.position + toLight * 0.7f;
+            showLight.range = 3.2f;
+            showLight.intensity = 1.6f;
+
+            line.slack = 0.03f;
+            line.tension = 0f;
+            rod.SetLoad(tackle.position, 0.10f);
+            reelInput = lift < 0.75f ? 0.8f : 0f;
+
+            if (lift < 1f) return;
+
+            if (CaughtMystery != null && CaughtMystery.Ore != null)
+            {
+                if (GameInput.InteractDown)
+                {
+                    Profile.EquipOre(CaughtMystery.Ore.Uid);
+                    SyncRodCharm();
+                    Save();
+                    Say($"已将「{CaughtMystery.Name}」挂在鱼竿上！");
+                    Enter(FishingState.Idle);
+                    return;
+                }
+                if (GameInput.InspectDown && inspector != null)
+                {
+                    OreInstance ore = CaughtMystery.Ore;
+                    Enter(FishingState.Idle);
+                    inspector.Open(ore);
+                    return;
+                }
+            }
+
+            if (GameInput.PrimaryDown || GameInput.StrikeDown) Enter(FishingState.Idle);
+        }
+
         // ---- 辅助 ----
 
         void Enter(FishingState next)
         {
             State = next;
             stateTime = 0f;
-            showLight.enabled = next == FishingState.Showing;
+            showLight.enabled = next == FishingState.Showing || next == FishingState.ShowingMystery;
             if (next == FishingState.Charging)
             {
                 chargeTime = 0f;
@@ -500,7 +725,9 @@ namespace Fishing.Game
             }
             if (next != FishingState.Idle) return;
 
+            pendingMystery = null;
             fishVisual.gameObject.SetActive(false);
+            if (mysteryVisual != null) mysteryVisual.SetActive(false);
             RefreshTackle();
             tackle.SetPositionAndRotation(rod.TipPosition + Vector3.down * 0.6f, Quaternion.identity);
             tackleVelocity = Vector3.zero;
@@ -541,12 +768,29 @@ namespace Fishing.Game
                 case FishingState.Fighting:
                     target = new Vector3(GameInput.SecondaryHeld ? -28f : -52f, GameInput.Move.x * 38f, -GameInput.Move.x * 12f);
                     break;
-                case FishingState.Showing: target = showPose; break;
+                case FishingState.Showing:
+                case FishingState.ShowingMystery: target = showPose; break;
+                case FishingState.ReelingMystery: target = new Vector3(-34f, 0f, 0f); break;
                 default: target = new Vector3(-42f, 0f, 0f); break;
             }
             float speed = State == FishingState.Flying ? 16f : 6f;
             pose = Vector3.Lerp(pose, target, 1f - Mathf.Exp(-speed * dt));
-            rodPivot.localRotation = Quaternion.Euler(pose);
+
+            // 鱼竿防穿模：待机靠近木屋墙体、门框、木床、树干或岩壁时，自动顺滑抬高并微收鱼竿。
+            float desiredAvoid = 0f;
+            if (State == FishingState.Idle && view != null)
+            {
+                int mask = ~(1 << LayerMask.NameToLayer("Ignore Raycast") | (1 << 4));
+                Vector3 rayOrigin = view.position + view.right * 0.16f + Vector3.down * 0.12f;
+                Vector3 rodDir = (view.rotation * Quaternion.Euler(pose)) * Vector3.forward;
+                if (Physics.SphereCast(rayOrigin, 0.08f, rodDir, out RaycastHit hit, 2.5f, mask, QueryTriggerInteraction.Ignore))
+                    desiredAvoid = Mathf.InverseLerp(2.5f, 0.55f, hit.distance);
+            }
+            wallAvoid = Mathf.Lerp(wallAvoid, desiredAvoid, 1f - Mathf.Exp(-12f * dt));
+
+            Vector3 finalPose = pose + new Vector3(-wallAvoid * 36f, wallAvoid * 12f, 0f);
+            rodPivot.localRotation = Quaternion.Euler(finalPose);
+            rodPivot.localPosition = rodRestLocalPos + new Vector3(wallAvoid * 0.04f, -wallAvoid * 0.08f, -wallAvoid * 0.16f);
         }
 
         void OnBitePulse(float strength)
@@ -570,15 +814,17 @@ namespace Fishing.Game
             Splashed?.Invoke(position, strength);
         }
 
+        public void Notify(string text) => Say(text);
+
         void Say(string text)
         {
             Message = text;
             messageTime = Time.time;
         }
 
-        /// <summary>该处是陆地、码头或过浅的水。</summary>
+        /// <summary>该处是陆地、码头或过浅的水。从水面上方 4 米向下探测，避免岩洞高耸穹顶被误判为陆地。</summary>
         static bool IsLand(Vector3 p) =>
-            Physics.Raycast(p + Vector3.up * 30f, Vector3.down, out RaycastHit hit, 60f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
+            Physics.Raycast(p + Vector3.up * 4f, Vector3.down, out RaycastHit hit, 12f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
             && hit.point.y > p.y - 0.25f;
 
         static Vector3 Surface(Vector3 p)

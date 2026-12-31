@@ -213,10 +213,12 @@ Shader "Fishing/Water"
                 half3 reflection = SAMPLE_TEXTURECUBE_LOD(_FishingReflection, sampler_FishingReflection,
                     reflected, PerceptualRoughnessToMipmapLevel(roughness)).rgb;
 
-                float3 halfway = normalize(sun.direction + view);
+                float3 hRaw = sun.direction + view;
+                float hLenSq = dot(hRaw, hRaw);
+                float3 halfway = hLenSq > 1e-6 ? hRaw * rsqrt(hLenSq) : float3(0.0, 1.0, 0.0);
                 float gloss = exp2(10.0 * _Smoothness + 1.0);
                 float spec = pow(saturate(dot(normal, halfway)), gloss) * (gloss + 8.0) / 25.1327;
-                half3 glint = sun.color * min(spec * saturate(sun.direction.y * 4.0), 12.0) * sun.shadowAttenuation;
+                half3 glint = sun.color * min(spec * saturate(sun.direction.y * 4.0), 2.8) * sun.shadowAttenuation;
 
                 half3 color = lerp(underwater, reflection, fresnel) + glint * (0.02 + fresnel);
 
@@ -227,6 +229,7 @@ Shader "Fishing/Water"
                 color = lerp(color, lighting * 0.75, foam * 0.55);
 
                 color = MixFog(color, input.fogFactor);
+                color = clamp(color, 0.0, 8.0);
                 return half4(color, 1.0);
             }
             ENDHLSL

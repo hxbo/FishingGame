@@ -10,7 +10,7 @@ using UnityEngine;
 namespace Fishing.Game
 {
     /// <summary>
-    /// 自动试玩：FishingGame.exe -selftest 输出目录 [-part float|lure|night] [-fish 鱼种编号 体长厘米]
+    /// 自动试玩：FishingGame.exe -selftest 输出目录 [-part float|lure|menu|night|cave] [-map lake|cave] [-fish 鱼种编号 体长厘米]
     /// 用脚本输入走完台钓和路亚流程，保存截图、帧率和报错后退出，使用独立存档。
     /// </summary>
     [DefaultExecutionOrder(-1000)]
@@ -19,8 +19,10 @@ namespace Fishing.Game
         const float TimeLimit = 260f;
 
         static string folder;
-        /// <summary>只跑其中一段：float、lure 或 night；为空时按顺序全跑。</summary>
+        /// <summary>只跑其中一段：float、lure、menu、night 或 cave；为空时按顺序跑前四段。</summary>
         static string part;
+        /// <summary>可选指定测试地图："lake" 或 "cave"。</summary>
+        static string targetMap;
 
         readonly StringBuilder log = new StringBuilder();
         readonly List<float> frames = new List<float>();
@@ -40,6 +42,9 @@ namespace Fishing.Game
 
             int partIndex = Array.IndexOf(args, "-part");
             if (partIndex >= 0) part = partIndex + 1 < args.Length ? args[partIndex + 1] : "";
+
+            int mapIndex = Array.IndexOf(args, "-map");
+            if (mapIndex >= 0 && mapIndex + 1 < args.Length) targetMap = args[mapIndex + 1];
 
             int fishIndex = Array.IndexOf(args, "-fish");
             if (fishIndex >= 0 && fishIndex + 2 < args.Length) FishingController.TestFish = MakeFish(args[fishIndex + 1], args[fishIndex + 2]);
@@ -87,18 +92,30 @@ namespace Fishing.Game
             yield return null;
             fishing = FindAnyObjectByType<FishingController>();
             day = FindAnyObjectByType<DayCycle>();
+            if (!string.IsNullOrEmpty(targetMap))
+            {
+                var world = FindAnyObjectByType<WorldController>();
+                if (world != null) world.ApplyMapImmediate(targetMap, false);
+            }
             log.AppendLine($"{SystemInfo.graphicsDeviceName}, {Screen.width}x{Screen.height}, {SystemInfo.graphicsDeviceType}");
 
-            if (part != null && part != "float" && part != "lure" && part != "night")
+            if (part != null && part != "float" && part != "lure" && part != "menu" && part != "night" && part != "cave")
             {
-                Finish("-part 只能是 float、lure 或 night，收到的是“" + part + "”");
+                Finish("-part 只能是 float、lure、menu、night 或 cave，收到的是“" + part + "”");
                 yield break;
             }
 
             yield return new WaitForSeconds(2.5f);
+            if (part == "cave")
+            {
+                yield return CavePart();
+                Finish(null);
+                yield break;
+            }
             if (part == null || part == "float") yield return FloatPart();
             if (part != "float") EquipLure();
             if (part == null || part == "lure") yield return LurePart();
+            if (part == null || part == "menu") yield return MenuPart();
             if (part == null || part == "night") yield return NightPart();
             Finish(null);
         }
@@ -135,9 +152,51 @@ namespace Fishing.Game
             yield return Shot("20_noon");
 
             yield return CatchFish("lure");
+        }
 
+        /// <summary>每个页签截一张图。先放进各种品质的鱼，图鉴留几种没钓到的。</summary>
+        IEnumerator MenuPart()
+        {
+            PlayerProfile profile = fishing.Profile;
+            var basket = new List<CaughtFish>(profile.Basket);
+            var album = new List<AlbumEntry>(profile.Album);
+            var ores = new List<OreInstance>(profile.Ores);
+            string prevEqOre = profile.EquippedOreUid;
+            var sampleRng = new System.Random(42);
+            for (int i = 0; i < OreDatabase.All.Count; i++)
+                profile.AddOre(OreDatabase.Roll(sampleRng, true, 0.08f));
+            if (profile.Ores.Count > 0) profile.EquipOre(profile.Ores[0].Uid);
+            for (int i = 0; i < FishDatabase.All.Count; i++)
+            {
+                FishSpecies species = FishDatabase.All[i];
+                if (i % 4 == 3) continue;
+                var fish = new FishInstance { Species = species, Rarity = species.MaxRarity, WeightKg = species.MaxKg * 0.6f, LengthCm = species.MaxCm * 0.8f };
+                profile.Basket.Add(CaughtFish.From(fish));
+                if (profile.Entry(species.Id) == null)
+                    profile.Album.Add(new AlbumEntry { SpeciesId = species.Id, Count = i + 1, BestRarity = (int)species.MaxRarity, MinKg = species.MinKg, MaxKg = fish.WeightKg, MinCm = species.MinCm, MaxCm = fish.LengthCm });
+            }
+
+            var hud = FindAnyObjectByType<Hud>();
+            Check(hud.MissingImages() == "", "界面图片齐全 " + hud.MissingImages());
             yield return Menu();
-            yield return Shot("40_menu");
+            for (int i = 0; i < Hud.Tabs.Length; i++)
+            {
+                hud.ShowTab(i);
+                yield return null;
+                yield return Shot("40_menu_" + i);
+            }
+            // 恢复原样，不影响后面的检查。
+            profile.Basket.Clear();
+            hud.ShowTab(0);
+            yield return null;
+            yield return Shot("40_menu_empty");
+            profile.Basket.AddRange(basket);
+            profile.Album.Clear();
+            profile.Album.AddRange(album);
+            profile.Ores.Clear();
+            profile.Ores.AddRange(ores);
+            profile.EquipOre(prevEqOre);
+            fishing.SyncRodCharm();
             yield return Menu();
         }
 
@@ -150,6 +209,113 @@ namespace Fishing.Game
             yield return new WaitForSeconds(5f);
             yield return Shot("42_night");
             yield return CatchFish("night");
+        }
+
+        /// <summary>溶洞：从钓台走到营地，夜里钻睡袋，醒来走到岩壁挖一处矿。</summary>
+        IEnumerator CavePart()
+        {
+            var world = FindAnyObjectByType<WorldController>();
+            var sleep = FindAnyObjectByType<CabinSleep>();
+            var mining = FindAnyObjectByType<CaveMining>();
+            world.ApplyMapImmediate("cave", false);
+            CaveBuilder cave = world.cave;
+            Transform body = world.player.transform;
+            GameInput.ScriptExplore = true;
+
+            day.hour = 12f;
+            yield return new WaitForSeconds(3f);
+            yield return Shot("50_cave_spawn");
+            yield return LookAt(new Vector3(-2.4f, 1.2f, -8f));
+            yield return Shot("51_cave_camp");
+
+            yield return WalkTo(new Vector3(0f, 0f, -5.0f));
+            var beside = new Vector3(-2.2f, 0f, -5.4f);
+            yield return WalkTo(beside);
+            Check(Flat(body.position - beside) < 0.5f, $"从钓台走到睡袋旁，停在 {body.position}");
+            yield return LookAt(cave.SleepingBag.position);
+            yield return Shot("52_cave_bag_day");
+            Check(!sleep.CanSleepNow && sleep.BedPrompt != "", "白天对着睡袋提示不能睡：" + sleep.BedPrompt);
+
+            day.hour = 21.5f;
+            yield return new WaitForSeconds(2.5f);
+            Check(sleep.CanSleepNow, "夜里对着睡袋可以睡：" + sleep.BedPrompt);
+            yield return Shot("53_cave_bag_night");
+            yield return Interact();
+            float start = Time.time;
+            while (sleep.IsSleeping && Time.time - start < 12f) yield return null;
+            Check(day.hour > 6f && day.hour < 7f, $"睡到清晨，现在 {day.hour:F2} 点");
+            Check(Flat(body.position - cave.WakePosition) < 0.6f, $"醒来站在睡袋边 {body.position}");
+            yield return Shot("54_cave_wake");
+            yield return WalkTo(beside);
+            Check(Flat(body.position - beside) < 0.5f, $"醒来后能走出来，停在 {body.position}");
+
+            // 从近到远找一处走得到的矿脉。
+            Transform veins = cave.transform.Find("Cave Ore Veins");
+            var targets = new List<Transform>();
+            if (veins != null)
+                foreach (Transform vein in veins)
+                    if (vein.gameObject.activeSelf) targets.Add(vein);
+            Check(targets.Count == mining.RemainingVeins && targets.Count > 0, $"今日矿脉 {targets.Count} 处");
+            targets.Sort((a, b) => Flat(a.position - body.position).CompareTo(Flat(b.position - body.position)));
+            day.hour = 12f;
+            bool mined = false;
+            foreach (Transform vein in targets)
+            {
+                yield return WalkTo(vein.position + vein.forward * 1.5f);
+                yield return LookAt(vein.position);
+                if (mining.MiningPrompt == "") continue;
+                yield return Shot("55_cave_vein");
+                int before = mining.RemainingVeins, ores = fishing.Profile.Ores.Count;
+                for (int hit = 0; hit < 8 && mining.RemainingVeins == before; hit++)
+                {
+                    yield return Interact();
+                    yield return new WaitForSeconds(0.45f);
+                }
+                mined = mining.RemainingVeins == before - 1 && fishing.Profile.Ores.Count == ores + 1;
+                log.AppendLine($"在 {body.position} 开采 {vein.name}，剩 {mining.RemainingVeins} 处，收藏 {fishing.Profile.Ores.Count} 块");
+                yield return Shot("56_cave_mined");
+                break;
+            }
+            Check(mined, "走到岩壁挖出一块矿石");
+            GameInput.ScriptExplore = false;
+        }
+
+        static float Flat(Vector3 v) => new Vector2(v.x, v.z).magnitude;
+
+        IEnumerator Interact()
+        {
+            GameInput.ScriptInteract = true;
+            yield return null;
+            GameInput.ScriptInteract = false;
+            yield return null;
+        }
+
+        /// <summary>朝目标直走，被障碍物挡住时沿着它滑过去，6 秒走不到就放弃。</summary>
+        IEnumerator WalkTo(Vector3 target)
+        {
+            Transform body = FindAnyObjectByType<PlayerRig>().transform;
+            float start = Time.time;
+            while (Time.time - start < 6f)
+            {
+                Vector3 to = target - body.position;
+                float left = Flat(to);
+                if (left < 0.25f) break;
+                Vector3 local = body.InverseTransformDirection(to);
+                // 帧率低时一帧能走很远，快到时放慢。
+                GameInput.ScriptMove = new Vector2(local.x, local.z).normalized * Mathf.Clamp01(left / 0.8f);
+                yield return null;
+            }
+            GameInput.ScriptMove = Vector2.zero;
+            yield return null;
+        }
+
+        IEnumerator LookAt(Vector3 target)
+        {
+            var rig = FindAnyObjectByType<PlayerRig>();
+            Vector3 now = rig.view.transform.eulerAngles;
+            Vector3 wanted = Quaternion.LookRotation(target - rig.view.transform.position).eulerAngles;
+            float perPixel = rig.sensitivity * rig.view.fieldOfView / rig.normalFov;
+            yield return LookBy(new Vector2(Mathf.DeltaAngle(now.y, wanted.y), -Mathf.DeltaAngle(now.x, wanted.x)) / perPixel);
         }
 
         IEnumerator CatchFish(string label)

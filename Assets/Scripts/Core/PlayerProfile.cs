@@ -59,6 +59,8 @@ namespace Fishing.Core
         public int Experience;
         public int Coins = 200;
         public int TotalCaught;
+        /// <summary>当前所在钓场："lake"（秋韵湖畔）或 "cave"（幽谷岩洞）。</summary>
+        public string CurrentMap = "lake";
 
         public string RodId = "rod_float";
         public string LineId = "line_white";
@@ -70,11 +72,19 @@ namespace Fishing.Core
         public List<AlbumEntry> Album = new List<AlbumEntry>();
         /// <summary>鱼篓：钓到还没卖的鱼，按钓获顺序排列。</summary>
         public List<CaughtFish> Basket = new List<CaughtFish>();
+        /// <summary>矿石收藏：岩壁凿出或水底打捞获得的原矿，可检视、挂在鱼竿上或卖出。</summary>
+        public List<OreInstance> Ores = new List<OreInstance>();
+        /// <summary>当前挂在鱼竿上的矿石唯一编号，为空表示未挂装。</summary>
+        public string EquippedOreUid = "";
+        /// <summary>累计触发水底奇遇次数。</summary>
+        public int MysteryCount;
 
         public Rod Rod => GearDatabase.Find(GearDatabase.Rods, RodId);
         public Line Line => GearDatabase.Find(GearDatabase.Lines, LineId);
         public Reel Reel => GearDatabase.Find(GearDatabase.Reels, ReelId);
         public Bait Bait => GearDatabase.Find(GearDatabase.Baits, BaitId);
+        public OreInstance EquippedOre => string.IsNullOrEmpty(EquippedOreUid) ? null : Ores?.Find(o => o.Uid == EquippedOreUid);
+        public float OreLuckBonus => EquippedOre?.LuckBonus ?? 0f;
 
         public static int ExperienceFor(int level) => 40 + 12 * level;
 
@@ -173,6 +183,45 @@ namespace Fishing.Core
             Basket.Clear();
             Coins += sum;
             return sum;
+        }
+
+        public void AddOre(OreInstance ore)
+        {
+            if (ore == null) return;
+            if (Ores == null) Ores = new List<OreInstance>();
+            Ores.Add(ore);
+        }
+
+        public bool EquipOre(string uid)
+        {
+            if (string.IsNullOrEmpty(uid))
+            {
+                EquippedOreUid = "";
+                return true;
+            }
+            if (Ores == null || Ores.Find(o => o.Uid == uid) == null) return false;
+            EquippedOreUid = uid;
+            return true;
+        }
+
+        public int SellOre(string uid)
+        {
+            if (Ores == null) return 0;
+            int idx = Ores.FindIndex(o => o.Uid == uid);
+            if (idx < 0) return 0;
+            int price = Ores[idx].Price;
+            Ores.RemoveAt(idx);
+            if (EquippedOreUid == uid) EquippedOreUid = "";
+            Coins += price;
+            return price;
+        }
+
+        public void GrantBonusBait(string baitId, int count)
+        {
+            if (string.IsNullOrEmpty(baitId) || count <= 0) return;
+            var stack = Baits.Find(b => b.BaitId == baitId);
+            if (stack == null) Baits.Add(new BaitStack { BaitId = baitId, Count = count });
+            else stack.Count += count;
         }
 
         int AddExperience(int amount)
