@@ -10,8 +10,9 @@ namespace Fishing.World
     public sealed class DayCycle : MonoBehaviour
     {
         static readonly int ReflectionId = Shader.PropertyToID("_FishingReflection");
-        static readonly int ExposureId = Shader.PropertyToID("_Exposure");
-        static readonly int AtmosphereId = Shader.PropertyToID("_AtmosphereThickness");
+        static readonly int WeatherId = Shader.PropertyToID("_LakeWeather");
+        static readonly int LightDirectionId = Shader.PropertyToID("_LightDirectionWS");
+        static readonly int CloudDriftId = Shader.PropertyToID("_CloudDrift");
 
         public Light sun;
         public Material sky;
@@ -31,8 +32,10 @@ namespace Fishing.World
         float dayExposure;
         float environmentTimer;
         float weatherSeed;
-        ReflectionProbe probe;
-        Texture reflection;
+        float cloudDrift;
+        Camera reflectionCamera;
+        RenderTexture reflection;
+        int nextFace = 6;
 
         public bool IsNight => hour < 5f || hour >= 19.5f;
 
@@ -55,51 +58,61 @@ namespace Fishing.World
                 exposure = adjustments.postExposure;
                 dayExposure = exposure.value;
             }
-            CreateProbe();
+            CreateReflection();
         }
 
         /// <summary>湖面上方的实时反射，让水面和金属随昼夜变化，并映出岸边树林。</summary>
-        void CreateProbe()
+        void CreateReflection()
         {
-            const int waterLayer = 4;
-            QualitySettings.realtimeReflectionProbes = true;
-            // 反射里不包含水面自身。
-            water.gameObject.layer = waterLayer;
-
             var go = new GameObject("Lake Reflection");
             go.transform.SetParent(transform, false);
-            Vector3 forward = Vector3.ProjectOnPlane(fishing.view.forward, Vector3.up).normalized;
-            Vector3 position = fishing.view.position + forward * 8f;
-            position.y = water.transform.position.y + 1f;
-            go.transform.position = position;
-
-            probe = go.AddComponent<ReflectionProbe>();
-            probe.mode = ReflectionProbeMode.Realtime;
-            probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
-            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
-            probe.clearFlags = ReflectionProbeClearFlags.Skybox;
-            probe.cullingMask = ~(1 << waterLayer);
-            probe.resolution = 256;
-            probe.hdr = true;
-            probe.shadowDistance = 0f;
-            probe.nearClipPlane = 0.3f;
-            probe.farClipPlane = 500f;
-            probe.size = Vector3.one * 1000f;
+            reflectionCamera = go.AddComponent<Camera>();
+            reflectionCamera.enabled = false;
+            reflectionCamera.clearFlags = CameraClearFlags.Skybox;
+            reflectionCamera.cullingMask = ~(1 << LakeBuilder.WaterLayer);
+            reflectionCamera.nearClipPlane = 3f;
+            reflectionCamera.farClipPlane = 500f;
+            var data = reflectionCamera.GetUniversalAdditionalCameraData();
+            data.renderShadows = false;
+            data.requiresColorOption = CameraOverrideOption.Off;
+            data.requiresDepthOption = CameraOverrideOption.Off;
+            reflection = new RenderTexture(512, 512, 24, RenderTextureFormat.DefaultHDR)
+            {
+                name = "Lake Reflection", dimension = TextureDimension.Cube,
+                useMipMap = true, autoGenerateMips = false, filterMode = FilterMode.Trilinear,
+            };
         }
 
-        void ApplyReflection()
+        void UpdateReflection()
         {
-            Texture latest = probe.texture;
-            if (latest == null || latest == reflection) return;
-            reflection = latest;
-            Shader.SetGlobalTexture(ReflectionId, latest);
+            environmentTimer -= Time.deltaTime;
+            if (environmentTimer <= 0f || !reflection.IsCreated())
+            {
+                environmentTimer = 1.5f;
+                DynamicGI.UpdateEnvironment();
+                Vector3 eye = fishing.view.position;
+                // 码头上的取样点放在桩外，沿岸移动时跟随玩家。
+                if (Mathf.Abs(eye.x) < 2f && eye.z > -7f) eye.z = Mathf.Max(eye.z, LakeBuilder.DockEnd + 1f);
+                eye.y = water.transform.position.y + 0.15f;
+                reflectionCamera.transform.position = eye;
+                nextFace = 0;
+            }
+            if (nextFace >= 6) return;
+            // 首帧完整渲染，以后分六帧更新，不依赖窗口是否可见。
+            bool first = !reflection.IsCreated();
+            reflectionCamera.RenderToCubemap(reflection, first ? 63 : 1 << nextFace);
+            nextFace = first ? 6 : nextFace + 1;
+            if (nextFace < 6) return;
+            reflection.GenerateMips();
+            Shader.SetGlobalTexture(ReflectionId, reflection);
             RenderSettings.defaultReflectionMode = DefaultReflectionMode.Custom;
-            RenderSettings.customReflectionTexture = latest;
+            RenderSettings.customReflectionTexture = reflection;
         }
 
         void OnDestroy()
         {
             if (runtimeSky != null) Destroy(runtimeSky);
+            if (reflection != null) Destroy(reflection);
         }
 
         void Update()
@@ -122,27 +135,19 @@ namespace Fishing.World
             float weather = Mathf.InverseLerp(0.45f, 0.85f, Mathf.PerlinNoise(weatherSeed + 50f, Time.time * 0.006f));
             Mist = Mathf.Clamp01(Mathf.Max(dawn * 0.8f, weather) * (1f - 0.5f * wind));
 
+            cloudDrift += Time.deltaTime * Mathf.Lerp(0.006f, 0.022f, wind);
+            Shader.SetGlobalVector(WeatherId, new Vector4(1f - day, golden, Mist, wind));
             UpdateAtmosphere(day, golden);
 
-            // 水面反射来自天空，更新较慢即可。
-            environmentTimer -= Time.deltaTime;
-            if (environmentTimer <= 0f)
-            {
-                environmentTimer = 2f;
-                DynamicGI.UpdateEnvironment();
-                probe.RenderProbe();
-                // 首次一次画完，之后分摊到多帧，避免卡顿。
-                probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
-            }
-            ApplyReflection();
+            UpdateReflection();
         }
 
         void UpdateLight(float elevation, float day, float golden)
         {
             bool isSun = elevation > -0.08f;
             // 夜晚同一盏灯充当月光，从玩家侧后方照来，让鱼竿和对岸的树受光。
-            float angle = isSun ? elevation * 62f : 38f;
-            float heading = isSun ? Mathf.Lerp(-70f, 70f, Mathf.InverseLerp(6f, 18f, hour)) : 125f;
+            float angle = isSun ? elevation * (62f + 37f * golden) : 38f;
+            float heading = isSun ? Mathf.Lerp(-24f, 28f, Mathf.InverseLerp(6f, 18f, hour)) : 125f;
             // 太阳位于湖对岸上方，水面能看到波光。
             sun.transform.rotation = Quaternion.Euler(Mathf.Max(angle, 1.5f), 180f + heading, 0f);
 
@@ -153,20 +158,20 @@ namespace Fishing.World
 
         void UpdateAtmosphere(float day, float golden)
         {
-            runtimeSky.SetFloat(ExposureId, Mathf.Lerp(0.2f, 1.15f, day));
-            runtimeSky.SetFloat(AtmosphereId, Mathf.Lerp(0.9f, 1.5f, golden));
+            runtimeSky.SetVector(LightDirectionId, -sun.transform.forward);
+            runtimeSky.SetFloat(CloudDriftId, cloudDrift);
             if (exposure != null) exposure.value = dayExposure + Mathf.Lerp(0.9f, 0f, day);
 
             // 颜色按 gamma 填写，换算到线性后会暗很多，夜晚的值不能太小。
-            Color skyColor = Color.Lerp(new Color(0.32f, 0.39f, 0.52f), new Color(0.46f, 0.56f, 0.66f), day);
-            Color horizon = Color.Lerp(new Color(0.15f, 0.20f, 0.29f), new Color(0.62f, 0.68f, 0.72f), day);
-            horizon = Color.Lerp(horizon, new Color(0.86f, 0.64f, 0.48f), golden * 0.6f);
+            Color skyColor = Color.Lerp(new Color(0.32f, 0.39f, 0.52f), new Color(0.56f, 0.67f, 0.76f), day);
+            Color horizon = Color.Lerp(new Color(0.15f, 0.22f, 0.33f), new Color(0.62f, 0.77f, 0.84f), day);
+            horizon = Color.Lerp(horizon, new Color(0.99f, 0.72f, 0.55f), golden * 0.78f);
             RenderSettings.ambientSkyColor = skyColor;
             // 夜晚的环境光比雾色亮，近处看得清，远处仍然融进夜色。
             RenderSettings.ambientEquatorColor = Color.Lerp(new Color(0.26f, 0.32f, 0.44f), horizon * 0.65f, day);
             RenderSettings.ambientGroundColor = skyColor * Mathf.Lerp(0.5f, 0.3f, day);
             RenderSettings.fogColor = horizon;
-            RenderSettings.fogDensity = Mathf.Lerp(0.0035f, 0.017f, Mist);
+            RenderSettings.fogDensity = Mathf.Lerp(0.0026f, 0.0072f, Mist);
         }
     }
 }

@@ -30,10 +30,10 @@ namespace Fishing.World
         // 角度、波长（米）、平静时振幅、大风时振幅。
         static readonly Vector4[] Presets =
         {
-            new Vector4(18f, 11f, 0.018f, 0.11f),
-            new Vector4(-27f, 6.5f, 0.012f, 0.06f),
-            new Vector4(64f, 3.7f, 0.007f, 0.03f),
-            new Vector4(-81f, 2.1f, 0.004f, 0.014f),
+            new Vector4(18f, 11f, 0.009f, 0.075f),
+            new Vector4(-27f, 6.5f, 0.006f, 0.041f),
+            new Vector4(64f, 3.7f, 0.003f, 0.021f),
+            new Vector4(-81f, 2.1f, 0.002f, 0.009f),
         };
 
         float clock;

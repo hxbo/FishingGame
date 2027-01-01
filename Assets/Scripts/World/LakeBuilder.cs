@@ -12,6 +12,7 @@ namespace Fishing.World
     {
         public const float DockHeight = 0.55f;
         public const float DockEnd = 6f;
+        public const int WaterLayer = 4;
 
         const float WorldSize = 320f;
         const int GroundCells = 220;
@@ -35,9 +36,10 @@ namespace Fishing.World
         {
             rng = new System.Random(20261222);
             BuildGround();
+            Spawn("Alpine ridges", LakeLandscape.Mountains(LakeCenter), rock, false);
             BuildWater();
             BuildDock();
-            BuildTrees();
+            BuildCliffAndTrees();
             BuildReeds();
             BuildRocks();
         }
@@ -150,6 +152,8 @@ namespace Fishing.World
 
             var go = Spawn("Water", builder, water, false);
             go.transform.SetParent(waterSurface.transform, false);
+            // 反射相机按渲染物体的图层剔除，子物体不会继承父物体的图层。
+            go.layer = WaterLayer;
             go.GetComponent<MeshRenderer>().shadowCastingMode = ShadowCastingMode.Off;
         }
 
@@ -198,38 +202,50 @@ namespace Fishing.World
             box.size = size;
         }
 
-        // ---- 植被 ----
+        // ---- 湖岸和植被 ----
 
-        void BuildTrees()
+        void BuildCliffAndTrees()
         {
             var trunks = new MeshBuilder();
             var crowns = new MeshBuilder();
             int placed = 0;
-            for (int attempt = 0; attempt < 4000 && placed < 420; attempt++)
+            for (int attempt = 0; attempt < 5000 && placed < 720; attempt++)
             {
                 float x = Range(-150f, 150f), z = LakeCenter.y + Range(-150f, 150f);
+                if ((new Vector2(x, z) - LakeCenter).sqrMagnitude > 150f * 150f) continue;
                 float d = LakeDistance(x, z);
                 if (d < 1.12f || Noise(x * 0.05f + 40f, z * 0.05f) < 0.38f) continue;
+                if (LakeLandscape.InCliff(x, z)) continue;
                 // 码头后方留出空地。
                 if (Mathf.Abs(x) < 9f && z < 0f && z > -28f) continue;
                 placed++;
 
-                var root = new Vector3(x, GroundHeight(x, z) - 0.2f, z);
-                float height = Range(7f, 15f);
-                var lean = new Vector3(Range(-0.3f, 0.3f), 0f, Range(-0.3f, 0.3f));
-                trunks.AddTube(root, root + Vector3.up * height * 0.9f + lean, height * 0.018f, 0.03f, 6);
-
-                int layers = 6;
-                for (int n = 0; n < layers; n++)
-                {
-                    float t = n / (float)layers;
-                    Vector3 center = root + Vector3.up * height * Mathf.Lerp(0.18f, 0.88f, t) + lean * t;
-                    float radius = height * Mathf.Lerp(0.2f, 0.05f, t) * Range(0.88f, 1.12f);
-                    crowns.AddCone(center, radius, height * Mathf.Lerp(0.26f, 0.16f, t), 9, Range(0f, 360f), rng);
-                }
+                AddPine(trunks, crowns, new Vector3(x, GroundHeight(x, z) - 0.2f, z), Range(5f, 15f));
             }
+
+            var ledges = new List<Vector3>();
+            var cliff = Spawn("Lakeside grotto", LakeLandscape.Grotto(ledges), rock, true);
+            cliff.AddComponent<MeshCollider>().sharedMesh = cliff.GetComponent<MeshFilter>().sharedMesh;
+            foreach (Vector3 root in ledges)
+                AddPine(trunks, crowns, root, Range(2.5f, 6f));
+
             Spawn("Trunks", trunks, bark, true);
             Spawn("Crowns", crowns, leaves, true);
+        }
+
+        void AddPine(MeshBuilder trunks, MeshBuilder crowns, Vector3 root, float height)
+        {
+            var lean = new Vector3(Range(-0.45f, 0.45f), 0f, Range(-0.45f, 0.45f));
+            trunks.AddTube(root, root + Vector3.up * height * 0.9f + lean, height * 0.016f, 0.03f, 6);
+            const int layers = 7;
+            float spread = height * Range(0.11f, 0.20f);
+            for (int n = 0; n < layers; n++)
+            {
+                float t = n / (float)layers;
+                Vector3 center = root + Vector3.up * height * Mathf.Lerp(0.18f, 0.9f, t) + lean * t;
+                float radius = spread * Mathf.Lerp(1f, 0.15f, t) * Range(0.85f, 1.15f);
+                crowns.AddCone(center, radius, height * Mathf.Lerp(0.28f, 0.12f, t), 9, Range(0f, 360f), rng);
+            }
         }
 
         void BuildReeds()
@@ -241,6 +257,7 @@ namespace Fishing.World
                 float x = LakeCenter.x + Mathf.Cos(angle) * LakeRadius.x * distance;
                 float z = LakeCenter.y + Mathf.Sin(angle) * LakeRadius.y * distance;
                 if (Mathf.Abs(x) < 5f && z < 12f) continue;
+                if (LakeLandscape.InCliff(x, z)) continue;
                 float height = GroundHeight(x, z);
                 if (height < -0.7f || height > 0.35f || Noise(x * 0.2f, z * 0.2f + 70f) < 0.5f) continue;
 
@@ -262,6 +279,7 @@ namespace Fishing.World
                 float x = LakeCenter.x + Mathf.Cos(angle) * LakeRadius.x * distance;
                 float z = LakeCenter.y + Mathf.Sin(angle) * LakeRadius.y * distance;
                 if (Mathf.Abs(x) < 3f && z < 12f) continue;
+                if (LakeLandscape.InCliff(x, z)) continue;
                 float size = Mathf.Lerp(0.2f, 1.3f, Mathf.Pow(Range(0f, 1f), 2.5f));
                 builder.AddRock(new Vector3(x, GroundHeight(x, z) + size * 0.1f, z), size, Range(0f, 100f));
             }
@@ -304,13 +322,13 @@ namespace Fishing.World
             return mesh;
         }
 
-        public void AddGridTriangles(int columns, int rows)
+        public void AddGridTriangles(int columns, int rows, int start = 0)
         {
             for (int j = 0; j < rows; j++)
             {
                 for (int i = 0; i < columns; i++)
                 {
-                    int a = j * (columns + 1) + i, up = a + columns + 1;
+                    int a = start + j * (columns + 1) + i, up = a + columns + 1;
                     AddTriangle(a, up, up + 1);
                     AddTriangle(a, up + 1, a + 1);
                 }
@@ -381,8 +399,8 @@ namespace Fishing.World
             for (int s = 0; s < sides; s++)
             {
                 float angle = s * Mathf.PI * 2f / sides + twist * Mathf.Deg2Rad;
-                float r = radius * (0.78f + 0.4f * (float)rng.NextDouble());
-                float drop = radius * 0.3f * (float)rng.NextDouble();
+                float r = radius * (0.62f + 0.65f * (float)rng.NextDouble());
+                float drop = radius * 0.46f * (float)rng.NextDouble();
                 rim[s] = center + new Vector3(Mathf.Cos(angle) * r, -drop, Mathf.Sin(angle) * r);
             }
             Vector3 under = center + Vector3.up * height * 0.15f;
@@ -416,8 +434,11 @@ namespace Fishing.World
             AddTriangle(start + 2, start + 4, start + 3);
         }
 
-        /// <summary>用噪声扰动的扁球体作石头。</summary>
-        public void AddRock(Vector3 center, float size, float seed)
+        public void AddRock(Vector3 center, float size, float seed) =>
+            AddRock(center, size * new Vector3(1f, 0.6f, 0.85f), Quaternion.identity, seed);
+
+        /// <summary>略带棱角的岩块，可沿层理倾斜和拉伸。</summary>
+        public void AddRock(Vector3 center, Vector3 radii, Quaternion rotation, float seed)
         {
             const int rings = 7, sides = 11;
             int start = Vertices.Count;
@@ -428,9 +449,11 @@ namespace Fishing.World
                 {
                     float angle = (s % sides) * Mathf.PI * 2f / sides;
                     var direction = new Vector3(Mathf.Sin(polar) * Mathf.Cos(angle), Mathf.Cos(polar), Mathf.Sin(polar) * Mathf.Sin(angle));
-                    float bump = 0.65f + 0.7f * Mathf.PerlinNoise(seed + direction.x * 1.4f + direction.y + 10f, seed + direction.z * 1.4f + 10f);
-                    Vertices.Add(center + Vector3.Scale(direction, new Vector3(1f, 0.6f, 0.85f)) * (size * bump));
-                    Uvs.Add(new Vector2(s / (float)sides, r / (float)rings) * size);
+                    float bump = 0.74f + 0.52f * Mathf.PerlinNoise(seed + direction.x * 1.4f + direction.y + 10f, seed + direction.z * 1.4f + 10f);
+                    Vector3 squared = Vector3.Scale(direction, direction);
+                    float shape = Mathf.Pow(squared.sqrMagnitude, -0.25f);
+                    Vertices.Add(center + rotation * Vector3.Scale(direction, radii) * (shape * bump));
+                    Uvs.Add(Vector2.zero);
                 }
             }
             for (int r = 0; r < rings; r++)

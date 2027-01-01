@@ -6,11 +6,13 @@ using System.Text;
 using Fishing.Core;
 using Fishing.World;
 using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 
 namespace Fishing.Game
 {
     /// <summary>
-    /// 自动试玩：FishingGame.exe -selftest 输出目录 [-part float|lure|night] [-fish 鱼种编号 体长厘米]
+    /// 自动试玩：FishingGame.exe -selftest 输出目录 [-part float|lure|night|lake] [-fish 鱼种编号 体长厘米] [-offscreen]
     /// 用脚本输入走完台钓和路亚流程，保存截图、帧率和报错后退出，使用独立存档。
     /// </summary>
     [DefaultExecutionOrder(-1000)]
@@ -19,8 +21,9 @@ namespace Fishing.Game
         const float TimeLimit = 260f;
 
         static string folder;
-        /// <summary>只跑其中一段：float、lure 或 night；为空时按顺序全跑。</summary>
+        /// <summary>为空时依次试玩台钓、路亚、夜钓。lake 单独预览湖景。</summary>
         static string part;
+        static bool offscreen;
 
         readonly StringBuilder log = new StringBuilder();
         readonly List<float> frames = new List<float>();
@@ -40,6 +43,7 @@ namespace Fishing.Game
 
             int partIndex = Array.IndexOf(args, "-part");
             if (partIndex >= 0) part = partIndex + 1 < args.Length ? args[partIndex + 1] : "";
+            offscreen = part == "lake" || Array.IndexOf(args, "-offscreen") >= 0;
 
             int fishIndex = Array.IndexOf(args, "-fish");
             if (fishIndex >= 0 && fishIndex + 2 < args.Length) FishingController.TestFish = MakeFish(args[fishIndex + 1], args[fishIndex + 2]);
@@ -89,9 +93,15 @@ namespace Fishing.Game
             day = FindAnyObjectByType<DayCycle>();
             log.AppendLine($"{SystemInfo.graphicsDeviceName}, {Screen.width}x{Screen.height}, {SystemInfo.graphicsDeviceType}");
 
+            if (part == "lake")
+            {
+                yield return LakePreview();
+                Finish(null);
+                yield break;
+            }
             if (part != null && part != "float" && part != "lure" && part != "night")
             {
-                Finish("-part 只能是 float、lure 或 night，收到的是“" + part + "”");
+                Finish("-part 只能是 float、lure、night 或 lake，收到的是“" + part + "”");
                 yield break;
             }
 
@@ -101,6 +111,58 @@ namespace Fishing.Game
             if (part == null || part == "lure") yield return LurePart();
             if (part == null || part == "night") yield return NightPart();
             Finish(null);
+        }
+
+        IEnumerator LakePreview()
+        {
+            var camera = fishing.view.GetComponent<Camera>();
+            foreach (float hour in new[] { 6.65f, 12f, 17.3f, 22f })
+            {
+                day.hour = hour;
+                // 等待湖面倒影完成一次六面刷新。
+                yield return new WaitForSeconds(2.6f);
+                Capture("lake_" + (int)hour);
+                if (hour == 12f)
+                {
+                    yield return LookBy(new Vector2(-365f, 68f));
+                    float fov = camera.fieldOfView;
+                    camera.fieldOfView = 29f;
+                    Capture("cave");
+                    camera.fieldOfView = fov;
+                    yield return LookBy(new Vector2(365f, -68f));
+                }
+            }
+        }
+
+        // 隐藏窗口无法截屏时直接读取相机画面，保留后处理，不含 HUD。
+        void Capture(string label)
+        {
+            ignoreFramesUntil = Time.realtimeSinceStartup + 0.6f;
+            string path = Path.Combine(folder, label + ".png");
+            if (!offscreen)
+            {
+                ScreenCapture.CaptureScreenshot(path);
+                return;
+            }
+
+            var camera = fishing.view.GetComponent<Camera>();
+            RenderTexture previous = RenderTexture.active;
+            var target = RenderTexture.GetTemporary(Screen.width, Screen.height, 24,
+                RenderTextureFormat.Default, RenderTextureReadWrite.Default, 4);
+            var pixels = new Texture2D(target.width, target.height, TextureFormat.RGB24, false);
+            try
+            {
+                RenderPipeline.SubmitRenderRequest(camera, new UniversalRenderPipeline.SingleCameraRequest { destination = target });
+                RenderTexture.active = target;
+                pixels.ReadPixels(new Rect(0, 0, pixels.width, pixels.height), 0, 0);
+                File.WriteAllBytes(path, pixels.EncodeToPNG());
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary(target);
+                Destroy(pixels);
+            }
         }
 
         IEnumerator FloatPart()
@@ -209,8 +271,7 @@ namespace Fishing.Game
                 if (shots < 4 && Time.time - start > 0.15f + shots * 0.28f)
                 {
                     shots++;
-                    ignoreFramesUntil = Time.realtimeSinceStartup + 0.6f;
-                    ScreenCapture.CaptureScreenshot(Path.Combine(folder, $"{label}_5_lift{shots}.png"));
+                    Capture($"{label}_5_lift{shots}");
                 }
             }
             Check(fastest < 15f, $"{label} 起鱼过程连续，最快 {fastest:F1} 米/秒");
@@ -324,9 +385,7 @@ namespace Fishing.Game
 
         IEnumerator Shot(string label)
         {
-            // 截图本身会卡顿，不计入帧率。
-            ignoreFramesUntil = Time.realtimeSinceStartup + 0.6f;
-            ScreenCapture.CaptureScreenshot(Path.Combine(folder, label + ".png"));
+            Capture(label);
             yield return null;
             yield return null;
         }

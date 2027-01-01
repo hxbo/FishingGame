@@ -96,6 +96,8 @@ namespace Fishing.EditorTools
             renderer.postProcessData = AssetDatabase.LoadAssetAtPath<PostProcessData>(
                 "Packages/com.unity.render-pipelines.universal/Runtime/Data/PostProcessData.asset");
             if (renderer.postProcessData == null) Debug.LogWarning("[SceneBuilder] 找不到 URP 后处理资源，画面将没有后处理");
+            // 水在透明队列绘制，需要先复制不透明物体的深度，才能计算水深和岸线。
+            renderer.copyDepthMode = CopyDepthMode.AfterOpaques;
             EditorUtility.SetDirty(renderer);
 
             string pipelinePath = SettingsFolder + "/LakePipeline.asset";
@@ -151,10 +153,7 @@ namespace Fishing.EditorTools
         {
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
-            Material sky = NewMaterial("Sky", "Skybox/Procedural");
-            sky.SetFloat("_SunSize", 0.035f);
-            sky.SetColor("_SkyTint", new Color(0.48f, 0.5f, 0.52f));
-            sky.SetColor("_GroundColor", new Color(0.36f, 0.4f, 0.42f));
+            Material sky = NewMaterial("Sky", "Fishing/Lake Sky");
 
             var sun = new GameObject("Sun").AddComponent<Light>();
             sun.type = LightType.Directional;
@@ -260,7 +259,7 @@ namespace Fishing.EditorTools
             lake.waterSurface = water;
             lake.water = NewMaterial("Water", "Fishing/Water");
             lake.ground = ColorMaterial("Ground", Color.white, 0f, 0.12f);
-            lake.rock = ColorMaterial("Rock", new Color(0.34f, 0.34f, 0.32f), 0f, 0.3f);
+            lake.rock = NewMaterial("Rock", "Fishing/Lake Rock");
             lake.leaves = ColorMaterial("Leaves", new Color(0.09f, 0.17f, 0.08f), 0f, 0.1f);
 
             Texture2D grain = GrainTexture();
