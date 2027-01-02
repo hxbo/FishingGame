@@ -1,0 +1,112 @@
+{
+    "Level": 13,
+    "Experience": 39,
+    "Coins": 2874,
+    "TotalCaught": 60,
+    "RodId": "rod_glass",
+    "LineId": "line_green",
+    "ReelId": "reel_spin",
+    "BaitId": "lure_spoon",
+    "OwnedGear": [
+        "rod_float",
+        "line_white",
+        "reel_basic",
+        "line_green",
+        "rod_glass",
+        "reel_spin"
+    ],
+    "Baits": [
+        {
+            "BaitId": "dough_blue",
+            "Count": 0
+        }
+    ],
+    "Album": [
+        {
+            "SpeciesId": "crucian",
+            "Count": 25,
+            "BestRarity": 1,
+            "MinKg": 0.10195169597864151,
+            "MaxKg": 1.321244716644287,
+            "MinCm": 10.38105297088623,
+            "MaxCm": 37.180667877197266
+        },
+        {
+            "SpeciesId": "tilapia",
+            "Count": 4,
+            "BestRarity": 0,
+            "MinKg": 0.30304476618766785,
+            "MaxKg": 1.0111724138259888,
+            "MinCm": 14.617288589477539,
+            "MaxCm": 29.040300369262695
+        },
+        {
+            "SpeciesId": "carp",
+            "Count": 8,
+            "BestRarity": 2,
+            "MinKg": 0.8931718468666077,
+            "MaxKg": 6.540163993835449,
+            "MinCm": 29.38283348083496,
+            "MaxCm": 76.36925506591797
+        },
+        {
+            "SpeciesId": "bighead",
+            "Count": 7,
+            "BestRarity": 2,
+            "MinKg": 2.468397855758667,
+            "MaxKg": 5.338959217071533,
+            "MinCm": 50.18132019042969,
+            "MaxCm": 74.70610809326172
+        },
+        {
+            "SpeciesId": "mullet",
+            "Count": 8,
+            "BestRarity": 1,
+            "MinKg": 0.400075763463974,
+            "MaxKg": 2.300319194793701,
+            "MinCm": 24.601470947265625,
+            "MaxCm": 55.04265594482422
+        },
+        {
+            "SpeciesId": "zander",
+            "Count": 6,
+            "BestRarity": 2,
+            "MinKg": 1.1525846719741821,
+            "MaxKg": 4.021185398101807,
+            "MinCm": 43.80634689331055,
+            "MaxCm": 74.00669860839844
+        },
+        {
+            "SpeciesId": "stripedbass",
+            "Count": 2,
+            "BestRarity": 1,
+            "MinKg": 1.137179970741272,
+            "MaxKg": 2.811145305633545,
+            "MinCm": 38.05813980102539,
+            "MaxCm": 58.32886505126953
+        }
+    ],
+    "Basket": [
+        {
+            "SpeciesId": "stripedbass",
+            "Rarity": 1,
+            "WeightKg": 1.137179970741272,
+            "LengthCm": 38.05813980102539,
+            "Price": 127
+        },
+        {
+            "SpeciesId": "zander",
+            "Rarity": 1,
+            "WeightKg": 3.964454174041748,
+            "LengthCm": 74.00669860839844,
+            "Price": 457
+        },
+        {
+            "SpeciesId": "zander",
+            "Rarity": 2,
+            "WeightKg": 3.3525733947753906,
+            "LengthCm": 68.93916320800781,
+            "Price": 531
+        }
+    ]
+}
